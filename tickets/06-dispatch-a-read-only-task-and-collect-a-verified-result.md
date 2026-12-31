@@ -37,6 +37,10 @@ Port the Codex screen and transcript cases from the legacy `agent-ticket-worktre
 - [ ] `read_dispatch_result` returns the full result on demand, with a bounded diff and size limit. Wait responses stay compact.
 - [ ] Fixture tests cover narrow panes, stale transcripts, background work and rapid consecutive assignments. Fake Herdr tests cover each transition in this ticket.
 
+- [ ] For `read_only` Runs accept only shared readers. Bind each Dispatch to a declared deliverable ID, allow a single active Attempt per deliverable and keep retries linked. After a success, refuse another Dispatch for that deliverable unless `supersedes` names the Dispatch holding the current result. Only a verified replacement changes which result is current, and earlier results stay in history. Preserve a controller-owned copy and digest of each verified result outside Worker grants.
+- [ ] For a publication review, accept `review_change_id` and have the Task Packet request the `verdict` and `findings` fields in SPEC §5.2. A READY result with missing or malformed review fields ends as `failed`. A well-formed `request_changes` verdict is a valid `completed` result. Ticket 14 decides eligibility and enforces round limits.
+- [ ] Record pre/post checkout identity, HEAD, tree, index, tracked and untracked status, session history and result digest for review eligibility. Flag dirty-start or reused-context reviews as exploratory even when the checkout fingerprint never changes.
+
 ## Blocked by
 
 - `05-launch-and-close-a-shared-codex-worker.md` — `Launch and close a shared Codex Worker`

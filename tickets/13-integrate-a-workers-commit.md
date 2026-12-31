@@ -14,7 +14,7 @@ A Leader merges a finished isolated Worker's exact commit into the Primary Workt
 - [ ] The Worker's assignment must be complete and its branch tip must match `expected_head_sha`. Otherwise the request is refused with the reason.
 - [ ] The merge uses `git merge --no-ff` with the pinned commit. Squash and cherry-pick are not offered.
 - [ ] The integration record contains the Worker, source base and tip, the primary commit before and after, and author model families.
-- [ ] The response includes the new primary commit and a diff summary. Earlier validation evidence becomes ineligible.
+- [ ] Return the new primary commit and diff summary. Persist the revision transition so ticket 14 can verify invalidation against ticket 11 evidence. Refuse integration in `read_only` Runs.
 - [ ] Integrating never removes the Worker, its worktree or its branch.
 
 **Conflicts**

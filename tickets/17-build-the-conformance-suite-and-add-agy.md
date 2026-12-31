@@ -31,6 +31,8 @@ Extract the suite from the existing Codex behavior before adding AGY. If AGY nee
 
 - [ ] `doctor` and `doctor_status` show each Profile's Runtime capabilities, the tested version, and a warning when the installed version differs from it.
 
+- [ ] Verify that a fresh Gemini AGY session can deliver a read-only review artifact with observed model identity. Use the review result format delivered by ticket 06. Ticket 16 verifies eligibility against the integrated revision.
+
 ## Blocked by
 
 - `09-cancel-dispatches-enforce-deadlines-and-kill-a-run.md` — `Cancel Dispatches, enforce deadlines and kill a Run`

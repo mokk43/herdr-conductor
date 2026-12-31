@@ -22,6 +22,8 @@ Adapt the interaction patterns from the legacy `agent-ticket-gum.py`. Don't brin
 - [ ] Canceling a menu or pressing Ctrl-C never triggers an action or stops a Run.
 - [ ] Automated tests cover the inventory, action availability and pane safety. The real dashboard is exercised in a terminal at normal and narrow widths, with a recording or screenshots attached.
 
+- [ ] Show read-only completion manifests and preserve their artifacts during log purge. Distinguish full Worker capacity from Run-wide attention and show scoped refusals.
+
 ## Blocked by
 
 - `21-take-over-and-resume-an-unattended-run.md` — `Take over and resume an unattended Run`

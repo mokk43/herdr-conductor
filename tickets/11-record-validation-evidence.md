@@ -19,6 +19,8 @@ A Leader runs the project's approved checks and gets evidence tied to the exact 
 - [ ] Responses include only a bounded output tail. Logs stay outside Worker write grants.
 - [ ] Tests cover a validation command that edits files, one that commits, a failing step, and an exploratory command identical to the required one.
 
+- [ ] Reject validation command execution in `read_only` Runs. Test integration with finalization in ticket 14.
+
 ## Blocked by
 
 - `10-enforce-limits-and-let-the-user-amend-policy.md` — `Enforce execution limits and let the user amend policy`

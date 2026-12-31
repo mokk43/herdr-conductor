@@ -1,6 +1,6 @@
 # Herdr Conductor — Project Design Specification
 
-> **Status**: Draft v1.1 · design decisions accepted, implementation pending<br>
+> **Status**: Draft v1.2 · design decisions accepted, implementation pending<br>
 > **Project Root**: `~/workspace/herdr-conductor`  
 > **Companion Docs**: [CONTEXT.md](./CONTEXT.md) · [ADR-0001](./docs/adr/0001-stateless-stdio-mcp-over-herdr.md) · [ADR-0002](./docs/adr/0002-dual-worktree-isolation-with-single-writer-guard.md) · [ADR-0003](./docs/adr/0003-async-bounded-wait-and-file-marker-handoff.md)
 
@@ -94,7 +94,7 @@ flowchart TD
 | **Leader Identity** | Current Antigravity App conversation (model chosen in App, e.g. Gemini 4 Neon High) | Interactive CLI running inside a Herdr pane (launched via configured Leader Profile) | Detached supervisor spawns Herdr workspace + Leader pane from Leader Profile |
 | **MCP Connection** | `~/.gemini/config/mcp_config.json` → `herdr-conductor mcp` | CLI's MCP config (`agy mcp`, `codex mcp`, etc.) → `herdr-conductor mcp` | Same as Herdr-Hosted CLI Leader |
 | **Herdr Context (`HERDR_ENV`)** | Absent (`HERDR_ENV` unset); uses `config.herdr.session` (or default session) and explicit `repo_dir` parameter | Present (`HERDR_WORKSPACE_ID`, `HERDR_PANE_ID`); auto-inherits session and protects Leader's own pane from close/kill | Present; supervisor records `leader_pane_id` in `state.json` and monitors Leader completion |
-| **Disconnect Survival** | Closing/restarting App exits `stdio` MCP process, while Workers keep running in Herdr; next session inspects status, claims ownership and reconciles before resuming | Same; Leader pane stays live in Herdr | Supervisor stays detached via `start_new_session=True` |
+| **Disconnect Survival** | Closing/restarting App exits `stdio` MCP process, while Workers keep running in Herdr; the same Leader reclaims with its `leader_id` and reconciles before resuming. A new conversation needs an approved takeover ([ADR-0005](./docs/adr/0005-worktree-access-and-leader-ownership.md)) | Same; Leader pane stays live in Herdr | Supervisor stays detached via `start_new_session=True` |
 | **Finalization Default** | `merge_back = false`, `merge_push = false` (explicit `finalize_run`) | `merge_back = false`, `merge_push = false` | Configurable (`--merge-back`, `--merge-push`, `--cleanup`) |
 
 ---
@@ -284,30 +284,29 @@ All tools return structured JSON. Output payloads are intentionally compact so t
 
 ### 5.1 Tool Catalog
 
-Common inputs are omitted from individual rows. All mutations take a stable `idempotency_key`. Run mutations require `leader_id` and current `generation`, except initial creation and authorized claim. Read-only observers can inspect status and results. A wait may observe without ownership, but only an authorized controller may persist transitions. Use ADR-0004 for retries and ADR-0005 for takeover. Every refusal returns a reason, blocking resource IDs where applicable and safe next actions.
+Common inputs are omitted from individual rows. All mutations take a stable `idempotency_key` and accept an `approval_id` when a scoped decision is required. Run mutations require `leader_id` and current `generation`, except initial creation and claim requests governed by ADR-0005. Read-only observers can inspect status and results. A request requiring user direction records a pending approval without executing the requested action. Return its ID and CLI command. After approval submit a new request key referencing the decision. Replays of the original request remain pending-response records. A wait may observe without ownership, but only an authorized controller may persist transitions. Use ADR-0004 for retries and ADR-0005 for takeover. Every refusal returns a reason, blocking resource IDs where applicable and safe next actions.
 
 | Tool | Purpose | Key Inputs | Key Outputs |
 | :--- | :--- | :--- | :--- |
 | `list_profiles` | Discover configured Leader & Worker Profiles and routing tags | `tag?` | `default_leader`, `profiles[]` (`name`, `runtime`, `model`, `effort`, `tags`, `description`) |
 | `doctor_status` | Verify Herdr server reachability, integrations, and CLI availability | `profiles?[]` | `ok`, `herdr_status`, `capabilities`, `integrations`, `warnings[]`, `errors[]` |
-| `init_run` | Create a Run with approved policy and initial Leader claim: creates `RUN_DIR`, `Primary Worktree`, branch, and Herdr workspace | `leader_id`, `repo_dir`, `goal_slug`, `goal_summary`, `base_ref?`, `branch?`, `project_dir?`, `validate_cmd?`, `herdr_session?` | `run_id`, `run_dir`, `branch`, `base_sha`, `primary_worktree`, `workspace_id`, `generation`, `policy_id` |
-| `claim_run` / `release_run` | Acquire, explicitly take over or release leadership | `run_id`, `leader_id`, `takeover?` or current generation | `owner`, `generation` |
+| `init_run` | Create a Run with approved policy and initial Leader claim: creates `RUN_DIR`, `Primary Worktree`, branch, and Herdr workspace | `leader_id`, `repo_dir`, `goal_slug`, `goal_summary`, `mode?`, `required_deliverables?[]`, `base_ref?`, `branch?`, `project_dir?`, `validate_cmd?`, `herdr_session?` | `run_id`, `run_dir`, `branch`, `base_sha`, `primary_worktree`, `workspace_id`, `generation`, `policy_id` |
+| `claim_run` / `release_run` | Acquire, reclaim, explicitly take over or release leadership | `run_id`, `leader_id`, `takeover?`, `approval_id?` or current generation | `owner`, `generation`, `pending_approval_id?` |
 | `reconcile_run` | Compare persisted intent with live Herdr, Git and artifact evidence | `run_id` | `recovered[]`, `uncertain[]`, `reservations[]` |
 | `reserve_primary` / `release_primary` | Coordinate direct Leader edits and inspect resulting changes | `run_id`, `reason` or `reservation_id` | `reservation_id`, `checkout_state` |
 | `cancel_dispatch` | Request stop and reconcile termination | `run_id`, `dispatch_id` | `state`, `reservation_held` |
-| `get_run_status` | Inspect full Run topology (ideal for reattaching after App restart) | `run_id` | `status`, `branch`, `head_sha`, `workers[]`, `dispatches[]`, `reservations[]`, `owner`, `budgets`, `evidence[]` |
+| `get_run_status` | Inspect full Run topology (ideal for reattaching after App restart) | `run_id` | `status`, `branch`, `head_sha`, `workers[]`, `dispatches[]`, `reservations[]`, `owner`, `budgets`, `evidence[]`, `mode`, `completion?`, `pending_approvals[]` |
 | `spawn_worker` | Split a Herdr pane (or create a `Worker Worktree` if `isolated`), launch a Profile's Runtime, apply approved trust policy, and wait until ready | `run_id`, `worker_name`, `profile`, `isolation` (`"shared"` \| `"isolated"`), `access` (`"read-only"` \| `"write"`), `model_override?`, `effort_override?` | `worker_id`, `herdr_agent_name`, `pane_id`, `worktree_path`, `branch`, `profile`, `status` |
 | `list_workers` | List live and historical Workers in a Run with live Herdr statuses | `run_id` | `workers[]` (`worker_id`, `profile`, `isolation`, `access`, `live_status`, `pane_id`, `branch`) |
 | `close_worker` | Gracefully close a Worker pane (refuses to close caller's own `HERDR_PANE_ID`) | `run_id`, `worker_id`, `remove_worker_worktree?` | `closed`, `worktree_removed` |
-| `dispatch_task` | Generate a Task Packet and submit asynchronously | `run_id`, `worker_id`, `objective`, `scope[]`, `non_goals[]`, `acceptance_criteria[]`, `verification[]`, `instructions_md?`, `allow_commit?`, `timeout_sec?`, `retry_of?` | `dispatch_id`, `attempt`, `task_path`, `result_path`, `state` |
+| `dispatch_task` | Generate a Task Packet and submit asynchronously | `run_id`, `worker_id`, `objective`, `deliverable_id?`, `supersedes?`, `review_change_id?`, `scope[]`, `non_goals[]`, `acceptance_criteria[]`, `verification[]`, `instructions_md?`, `allow_commit?`, `timeout_sec?`, `retry_of?` | `dispatch_id`, `attempt`, `task_path`, `result_path`, `state` |
 | `wait_dispatches` | Bounded observation, early return on intervention or uncertainty | `run_id`, `dispatch_ids[]`, `wait_sec?`, `return_on?` (all or any) | `dispatches[]` with ADR-0004 state, attempt, elapsed time, marker, summary, Git evidence, result path and optional attach hint |
-
 | `read_dispatch_result` | Read full Markdown result file or bounded diff of a Dispatch on demand | `run_id`, `dispatch_id`, `include_diff?`, `max_chars?` | `result_md`, `diff?`, `transcript_tail?` |
 | `run_validation` | Run approved checks or exploratory command | `run_id`, `cmd?`, `worker_id?` | `validation_id`, `scope`, `category`, `passed`, `head_sha`, `exit_code`, `output_tail`, `log_path` |
 | `record_review` | Link a completed independent review to the reviewed revision | `run_id`, `dispatch_id`, `head_sha`, `verdict`, `findings[]` | `review_id`, `eligible`, `reasons[]` |
 | `integrate_worker` | Merge a pinned Worker commit or conclude a recorded conflict | `run_id`, `worker_id`, `expected_head_sha`, `resolution?` (continue or abort) | `integration_id`, `status`, `new_head_sha`, `conflict_files[]`, `diff_stat` |
-| `finalize_run` | Verify evidence and execute approved actions | `run_id`, `expected_head_sha`, `target_branch?`, `merge_back`, `merge_push`, `cleanup` | `merged`, `target_old`, `target_new`, `pushed`, `cleaned`, `summary` |
-
+| `finalize_run` | Verify evidence and execute approved actions | `run_id`, `expected_head_sha`, `target_branch?`, `merge_back`, `merge_push`, `cleanup` | `merged`, `target_old`, `target_new`, `pushed`, `cleaned`, `summary`, `pending_approval_id?` |
+| `complete_run` | Verify and seal a read-only Run | `run_id` | `status`, `base_sha`, `manifest[]` |
 | `cleanup_run` | Safe cleanup of Worker Worktrees, Primary Worktree, Herdr workspaces, and merged local branches | `run_id`, `remove_worktrees`, `close_workspaces`, `delete_branches` | `removed[]`, `kept[]`, `warnings[]` |
 
 ### 5.2 Dispatch Settlement & Guard Loop (Inside `wait_dispatches`)
@@ -327,7 +326,7 @@ Example result suffix after the Markdown summary
 DISPATCH: READY
 ````
 
-Use `outcome="blocked"` with `DISPATCH: BLOCKED` for an incomplete assignment. Worker verification is informational. Conductor checks identity, schema and Git evidence independently.
+Use `outcome="blocked"` with `DISPATCH: BLOCKED` for an incomplete assignment. For publication review, `review_change_id` identifies the same change across fixes. The task requires an additional `verdict` (approve or request_changes) and `findings` array with severity, description and resolution status. A READY review with missing or malformed fields fails. Only an approving verdict with no unresolved non-trivial findings qualifies. Worker verification is informational. Conductor checks identity, schema and Git evidence independently.
 
 ---
 
@@ -356,11 +355,21 @@ ADR-0005 governs every operation, including validation, Leader edits, integratio
 
 Apply [ADR-0006](./docs/adr/0006-validation-evidence-and-finalization-policy.md) under exclusive lifecycle and target reservations.
 
-1. Require clean primary, pinned HEAD, integrated source ancestry, no unresolved operations and independent review of the exact revision. Verify author and reviewer families from recorded Profiles.
-2. Check the complete required validation record. Run missing required checks if authorized. Worker checks and custom commands never qualify. No ordinary MCP argument can waive policy.
-3. Recheck local and applicable remote refs. Return `catch_up_required` for divergence. Integrate target changes on the Run branch, then repeat review and validation.
-4. Verify each requested action against user authorization. Fast-forward the clean target checkout with `git merge --ff-only` or use old-SHA compare-and-swap via `git update-ref` for an unchecked-out ref. Pin the approved commit. Push only after local update or verified equality, without force, and verify the remote tip.
+1. Require clean primary, pinned HEAD, integrated source ancestry, no unresolved operations and independent review of the exact revision. Verify author and reviewer families from recorded Profiles. Recheck every integrated source tip against HEAD. Only never-integrated tips can be excluded by explicit user decision. Derive review identity, verdict and findings from the saved evidence specified in ADR-0006.
+2. Check the complete required validation record. Reuse valid evidence. Run missing or stale required checks if authorized under the existing Reservation, then recheck all gates. Worker checks and custom commands never qualify. No ordinary MCP argument can waive policy.
+3. Compare local and applicable remote identities and refs against the baselines recorded under ADR-0006. Unexpected movement requires a target-movement approval even if fast-forwardable. Return `catch_up_required` as well for divergence. Integrate target changes on the Run branch, then repeat review and validation.
+4. Verify each requested action against user authorization. Require the old target to be an ancestor of the approved commit for both target forms. Equality needs no update. Fast-forward the clean target checkout with `git merge --ff-only` or use old-SHA compare-and-swap via `git update-ref` for an unchecked-out ref. Pin the approved commit. Push only after local update or verified equality, without rewriting history. Use the ancestry check and explicit lease from ADR-0006 to enforce the approved destination and old SHA at push time. Verify the remote tip.
 5. Persist each step separately. Preserve work on partial failure. All cleanup paths, including Worker close, check identity, quiescence, cleanliness and ancestry in a retained branch before removal.
+
+### 6.4 Read-only Run completion
+
+`init_run` defaults to `mode=change`. For investigation, audit or research, `mode=read_only` pins the initial primary SHA and a nonempty set of unique `required_deliverables` IDs before work starts. Mode and scope survive takeover and cannot be converted to bypass publication gates. Admit shared readers only. Reject write grants, direct edits, validation commands, integration and publication. Require a declared `deliverable_id` on each Dispatch, with one active Attempt per deliverable and retries linked to its assignment.
+
+Each deliverable has at most one current result. Once a deliverable has succeeded, refuse another Dispatch for it unless `supersedes` names the Dispatch that holds the current result. A verified replacement becomes current and marks the earlier result as superseded. If the replacement does not succeed, the earlier result stays current. Keep every result in history.
+
+Store verified results and their digests in controller-owned storage. Under an exclusive lifecycle Reservation, `complete_run` requires the original clean checkout and SHA, quiescence, no unresolved operation or quarantine and exactly one current successful result per required ID. Recheck artifact integrity. A blocked or failed Attempt supplies no deliverable. Preserve history when a later retry succeeds.
+
+Atomically record `completed` with baseline and manifest entries containing deliverable ID, Dispatch, Attempt, path and digest. Replays return the same manifest. Allow inspection and independently authorized cleanup, preserving results. Refuse new work or resume. Completion never moves refs, pushes or removes resources. An unattended supervisor uses this record as proof of read-only success.
 
 ---
 
@@ -409,11 +418,22 @@ Maintain a separate repository creation index and target-ref locks under the sta
   - If an unattended supervisor is active, freezes the process tree (`SIGSTOP` → `SIGTERM` → `SIGCONT` → `SIGKILL` fallback) so shell traps cannot defer exit.
   - Verifies every target pane's workspace checkout path matches the Run's Primary or Worker Worktree before calling `herdr pane close`.
   - Preserves all Worktrees, branches, and `RUN_DIR` artifacts for inspection or resume.
-- **Leader reconnect** · Inspect status, claim ownership and reconcile before scheduling. Reclaiming a dead PID lock never clears operation reservations. See ADRs 0004 and 0005.
+- **Leader reconnect** · Inspect status, reclaim with the same `leader_id` and reconcile before scheduling. A different Leader needs an approved takeover. Reclaiming a dead PID lock never clears operation reservations. See ADRs 0004 and 0005.
 
 ### 7.3 Execution limits and provenance
 
-Check limits under lock before admission and on reconciliation. Count unique Workers and Dispatches, attempts per assignment, review rounds per change and consecutive failed attempts since last success. Replays do not consume budget. Persist absolute Run, Dispatch and blocked deadlines. On exhaustion enter `needs_attention`, stop new assignments, preserve work and allow observation, reconciliation and safe stop. Apply ADR-0004 to expired active work. Only user direction can raise limits and resume scheduling.
+Check admission atomically and reconcile counters after reconnect. Replays consume nothing. Persist absolute deadlines. Preserve observation, reconciliation, safe stop and completion of eligible settled work. Report scope, consumption and recovery action in status. Only the user can increase limits.
+
+| Limit | Effect at capacity | Recovery |
+| --- | --- | --- |
+| Concurrent Workers | Refuse additional launches only. Count live and pending Workers, retaining uncertain slots. | Confirmed closure or failed launch frees a slot automatically |
+| Total Workers | Refuse new launches only. Count unique Workers. | User-approved increase |
+| Attempts per assignment | Refuse additional retries for that assignment | Scoped approval |
+| Review rounds per change | Refuse further rounds for that change across fix revisions | Scoped approval |
+| Unique Dispatches or consecutive failures since last success | Set `needs_attention` and stop new assignments | Approved increase or user-directed recovery after rechecking limits |
+| Run duration | Set `needs_attention`, stop new assignments and enforce ADR-0004 for active work | Explicit user intervention |
+
+Dispatch and blocked deadlines apply to the affected Attempt. Never replay stopped work or extend deadlines implicitly.
 
 Record operation and transition IDs, timestamps, task type, resolved Profile, model family, Runtime version, effort, duration, attempts, verification category and outcome, finding counts by severity and integration conflicts. Link later review and validation events by revision. Collect usage and cost only where reliably reported. Defer automatic routing.
 
@@ -426,7 +446,8 @@ Installed via `uv tool install -e ~/workspace/herdr-conductor`, providing a sing
 | Command | Description |
 | :--- | :--- |
 | `herdr-conductor mcp` | Start the `stdio` MCP server (configured in Antigravity App, `agy`, `codex`, `claude`, etc.). |
-| `herdr-conductor run <ticket.md> [repo_dir]` | Launch an unattended Run in a detached supervisor: creates `Primary Worktree` + Herdr workspace, starts the configured Leader Profile (`--leader`), injects the ticket + Leader instructions, and logs to `controller.log`. Supports `--merge-back`, `--merge-push`, `--cleanup`, `--foreground`, `--resume <run_id>`. |
+| `herdr-conductor run <ticket.md> [repo_dir]` | Launch an unattended Run in a detached supervisor: creates `Primary Worktree` + Herdr workspace, starts the configured Leader Profile (`--leader`), injects the ticket + Leader instructions, and logs to `controller.log`. For read-only work use `--read-only` with repeated `--deliverable <id>`. Both modes support `--cleanup`, `--foreground` and `--resume <run_id>`. Only change Runs support `--merge-back` and `--merge-push`. |
+| `herdr-conductor approve <run_id>` | Inspect pending requests and approve or reject with a reason from an interactive terminal outside Run panes. See ADRs 0005 and 0006. |
 | `herdr-conductor ui` | Launch the interactive **Gum TUI** dashboard: lists Running / Interrupted / Completed Runs with live Worker counts & active Dispatches; drill down to View/Follow logs, **Attach to any Leader/Worker Herdr pane**, Close a pane, Resume, Kill Run, Cleanup worktrees, or Purge logs. |
 | `herdr-conductor ls [--status ...]` | Non-interactive tabular inventory of Runs, branches, active Workers, and statuses. |
 | `herdr-conductor status <run_id>` | Detailed view of one Run's Primary/Worker Worktrees, live Herdr panes, and Dispatch history. |
@@ -444,7 +465,7 @@ The repository ships a dedicated Skill loaded by the Leader (in Antigravity App 
 
 1. **Triage Before Delegating**:
    - Inspect the repo and clarify acceptance criteria first (leveraging Gemini 4 Neon's 1M context).
-   - For trivial 1-file edits, execute directly rather than paying Worker startup overhead.
+   - Use `complete_run` for read-only deliverables. For trivial 1-file edits in change Runs, execute directly rather than paying Worker startup overhead.
 2. **Capability Routing Matrix**:
    - **Architecture / Spec / Integration / Final Verdict** → Leader itself (`neon-leader`).
    - **Complex multi-file implementation, subtle concurrency/state bugs, adversarial review** → `astra-heavy` (or tag `heavy-coding`).
@@ -515,9 +536,9 @@ herdr-conductor/
 - **Fake Herdr Contract Tests**:
   - Mock `herdr` CLI JSON responses to verify `wait_dispatches` bounded-wait heartbeats, `blocked` immediate surfacing, `agent_prompt_stalled` recovery, and post-disconnect reattach.
 - **Live Smoke Test (Local Machine)**:
-  - Run `herdr-conductor doctor`, connect `herdr-conductor mcp` to Antigravity App (Gemini 4 Neon High) and Herdr `agy` CLI, spawn 1 Astra (`codex`) + 1 DeepSeek (`codex --profile deepseek`) Worker in parallel `isolated` mode on a scratch repo, integrate both, validate, independently review, finalize locally and clean up.
+  - Run `herdr-conductor doctor`, connect `herdr-conductor mcp` to Antigravity App (Gemini 4 Neon High) and Herdr `agy` CLI, spawn 1 Astra (`codex`) + 1 DeepSeek (`codex --profile deepseek`) Worker in parallel `isolated` mode on a scratch repo, integrate both, validate, obtain a fresh read-only Gemini review via AGY, finalize locally and clean up. Verify reviewer independence from all authors. See ticket 16 for substitute and deferral rules.
 
-- **Failure injection** · Interrupt before and after prompt delivery, merge, local ref update and push. Retry identical requests from a new controller. Require no duplicate effect, no premature release and correct partial success reporting.
+- **Failure injection** · Apply the [shared matrix](./tickets/README.md#failure-injection-matrix) to each operation in its owning ticket.
 - **Concurrency and policy** · Race readers, writers, validation, takeover, stop and cleanup. Reject stale generations, budget overruns, unsafe repository overrides, sibling artifacts, stale reviews and exploratory validation substituted for required checks. Test attempts to clean dirty or unmerged branches.
 - **Runtime conformance** · Run the ADR-0008 suite for each supported version and record unverified capabilities explicitly.
 
@@ -525,8 +546,8 @@ herdr-conductor/
 
 | Phase | Deliverable | Exit criteria |
 | --- | --- | --- |
-| 0 · Feasibility | Minimal stdio MCP, Herdr and one Codex Worker in a scratch repository | Both Leader surfaces dispatch and collect. Verify client wait limits, scoped output, actual provider selection including DeepSeek, session identity after reconnect and consecutive assignments. Record unsupported combinations. |
-| 1 · Reliable serial execution | Durable state, policy, ownership, budgets, shared checkout, validation and basic diagnostics | Inject disconnects during submission and resume without duplicate execution or lost reservations. |
-| 2 · Parallel MVP | Two isolated Workers, merge-only integration, independent review, gated finalization and cleanup | Resolve conflicts, revalidate after catch-up and recover partial publication against a local bare remote. |
-| 3 · Runtime expansion | AGY, Droid, OpenCode and generic Worker adapters, setup and Profile diagnostics | Each passes conformance for advertised capabilities. |
+| 0 · Feasibility | Minimal stdio MCP, Herdr and one Codex Worker in a scratch repository | Prove CLI launch, collection and session recovery. Characterize waits, grants and reuse. Record App or DeepSeek access gaps for retest in ticket 16. |
+| 1 · Reliable serial execution | Durable state, policy, ownership, budgets, shared checkout, read-only completion, validation and basic diagnostics | Inject disconnects during submission and resume without duplicate execution or lost reservations. |
+| 2 · Parallel MVP | Two isolated Workers, merge-only integration, AGY reviewer, setup, gated publication and cleanup | Resolve conflicts, revalidate after catch-up, recover partial publication and pass ticket 16 after ticket 17. |
+| 3 · Runtime expansion | Droid, OpenCode and generic Worker adapters | Each passes conformance for advertised capabilities. Begin the shared suite and AGY after ticket 09 to support Phase 2. |
 | 4 · Unattended operation | Detached supervisor, Gum dashboard, human takeover and resume | Verify deadlines, safe interruption, recovery and multi-worktree cleanup end to end. |

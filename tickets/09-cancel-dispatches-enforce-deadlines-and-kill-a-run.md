@@ -16,6 +16,7 @@ The Leader can stop one Dispatch, and overdue work is recognized. The user can s
 - [ ] Dispatch and blocked deadlines are absolute and survive reconnects. Without a connected controller, the next authorized observation applies any deadline that has passed.
 - [ ] A `timed_out` Dispatch keeps its Reservation until it is cancelled or reconciled.
 - [ ] A late result cannot change a terminal Attempt.
+- [ ] Interrupting and retrying `cancel_dispatch` is safe at every point in the failure matrix. It never releases a Reservation early or stops a later assignment.
 
 **Kill**
 

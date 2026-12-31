@@ -19,6 +19,8 @@ A Leader sends code-writing work to two or more Workers at once. Each works on i
 - [ ] Creation, reconciliation, cancellation, deadlines and kill all work for isolated Workers. An interruption never creates a duplicate worktree or branch.
 - [ ] Tests run two writers in parallel in a real temporary Git repository. One live run uses two Codex Workers.
 
+- [ ] Refuse isolated writes in `read_only` Runs. With two slots, race three launches, dispatch to both admitted Workers and verify that closing one restores capacity without a policy change.
+
 ## Blocked by
 
 - `10-enforce-limits-and-let-the-user-amend-policy.md` — `Enforce execution limits and let the user amend policy`

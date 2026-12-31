@@ -10,7 +10,7 @@ This ticket introduces the Runtime adapter contract from SPEC §4 and ADR-0008, 
 
 ## Acceptance criteria
 
-- [ ] `spawn_worker` launches a shared Worker with `read-only` or `write` access in the Run's project directory, waits until it is ready and returns the fields listed in SPEC §5.1.
+- [ ] `spawn_worker` launches a shared Worker in the Run's project directory with `read-only` or `write` access in a change Run, and `read-only` access only in a `read_only` Run. It waits until the Worker is ready and returns the fields listed in SPEC §5.1. Write access in a `read_only` Run is refused.
 - [ ] Launch settings come from the resolved Profile, including provider profile, model, effort and sandbox. Model and effort overrides cannot widen authority.
 - [ ] The adapter reports each ADR-0008 capability as supported, unsupported or unverified, with the reason and tested version.
 - [ ] A launch that needs an unsupported capability is refused before a pane is created. Cooperative enforcement is used only when policy allows it, and the response discloses it.
@@ -22,6 +22,8 @@ This ticket introduces the Runtime adapter contract from SPEC §4 and ADR-0008, 
 - [ ] Launch and close follow the intent protocol, so repeating a request doesn't create or close anything twice.
 - [ ] Generated settings are limited to the intended Runtime. Credentials do not appear in prompts, logs or state.
 - [ ] Tests cover these cases with a fake Herdr, and one live Codex launch and close is recorded.
+
+- [ ] Deferred App or DeepSeek checks do not block the verified default path. Refuse unverified required capabilities unless an explicit cooperative exception applies. Follow ticket 02 restrictions on reuse.
 
 ## Blocked by
 

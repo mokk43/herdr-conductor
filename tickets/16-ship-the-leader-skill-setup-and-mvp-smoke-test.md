@@ -6,9 +6,9 @@
 
 A new user installs Conductor, runs one setup command and connects a Leader. The bundled Leader Skill teaches that Leader how to delegate, wait, recover, integrate and publish. A live run then proves that the complete parallel workflow works.
 
-`setup` is listed under Phase 3 in the spec. It is included here because the smoke test needs its configuration, Skill link and MCP connection.
+Ticket 17 supplies the independent AGY reviewer. Run it after ticket 09 in parallel with the Git workflow tickets.
 
-**Needs the user:** the live test needs someone at the Antigravity App and working DeepSeek access. If ticket 02 found DeepSeek unsupported, agree a replacement Worker with the user and record it.
+**Live prerequisites** · Close ticket 02 deferrals here. Require actual App access and verify the DeepSeek provider and model. If unsupported, document the evidence and obtain user agreement on an alternative author before running the test. Missing access alone leaves the smoke test pending.
 
 ## Acceptance criteria
 
@@ -16,6 +16,7 @@ A new user installs Conductor, runs one setup command and connects a Leader. The
 
 - [ ] The Skill covers all six areas in SPEC §9 and uses the vocabulary in `CONTEXT.md`.
 - [ ] It tells the Leader to reconcile after reconnecting, never to resend uncertain work and to reserve the Primary Worktree before editing it.
+- [ ] It tells the Leader to keep one `leader_id` for the whole conversation, use it to reclaim after a restart and never reuse another Leader's identity.
 - [ ] It tells the Leader to take over an owned Run only when the user asks, and to direct the user to the CLI for approvals.
 - [ ] Every tool, argument and state it mentions exists in the MCP server. An automated check catches mismatches.
 
@@ -27,10 +28,14 @@ A new user installs Conductor, runs one setup command and connects a Leader. The
 
 **Live smoke test**
 
-- [ ] The scenario in SPEC §10.2 passes on a scratch repository with an Antigravity App Leader: one Astra and one DeepSeek Worker run in parallel isolated mode, both are integrated, and the result is validated, independently reviewed, finalized locally and cleaned up.
+- [ ] The scenario in SPEC §10.2 passes on a scratch repository with an Antigravity App Leader: one Astra and one DeepSeek Worker (or approved substitute) run in parallel isolated mode, both are integrated, and the result is validated, independently reviewed, finalized locally and cleaned up.
 - [ ] The same MCP workflow is started from a Herdr-hosted CLI Leader and completes at least one isolated dispatch and integration.
 - [ ] Versions, evidence and any manual intervention are recorded. Problems found are fixed or reported to the user.
+
+- [ ] Use a fresh read-only Gemini Worker via AGY for integrated review. Verify its family differs from every author, including direct editors and conflict resolvers. Preflight another verified independent family if Gemini contributed. A waiver does not satisfy this smoke test.
+- [ ] The Skill explains scoped limits, interactive approval for takeover, and `complete_run` for read-only deliverables. Test the read-only path without publication.
 
 ## Blocked by
 
 - `15-push-recover-partial-publication-and-clean-up.md` — `Push, recover from partial publication and clean up`
+- `17-build-the-conformance-suite-and-add-agy.md` — `Build the Runtime conformance suite and add AGY`

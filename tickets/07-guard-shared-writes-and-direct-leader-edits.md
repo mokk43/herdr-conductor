@@ -19,6 +19,8 @@ A Leader can dispatch code-writing work on the Primary Worktree or edit it direc
 - [ ] The same Worker can receive a follow-up fix when its grants allow it. If its grants can't be changed safely, the response asks for a fresh Worker.
 - [ ] Tests use real temporary Git repositories and race readers, writers and Leader reservations.
 
+- [ ] `read_only` Runs reject write Dispatches, commit permission and direct edit Reservations, including after takeover.
+
 ## Blocked by
 
 - `06-dispatch-a-read-only-task-and-collect-a-verified-result.md` — `Dispatch a read-only task and collect a verified result`

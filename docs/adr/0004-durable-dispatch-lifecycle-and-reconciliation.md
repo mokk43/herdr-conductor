@@ -31,3 +31,5 @@ Apply the same intent protocol to creation, launch, integration, target update, 
 Use atomic state snapshots as the authority. Emit redacted events with stable operation and transition IDs for diagnosis. A missing or duplicated log entry cannot authorize replay.
 
 **Alternative considered** · Blind retry improves availability at the cost of duplicate prompts and side effects. We accept an explicit intervention state instead.
+
+Read-only completion atomically seals the verified manifest under the same intent and replay rules. Use the [failure-injection matrix](../../tickets/README.md#failure-injection-matrix) for recovery tests.

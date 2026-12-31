@@ -25,8 +25,9 @@ This ticket establishes the shared foundations for later mutations: atomic state
 
 - [ ] Creation grants the first Leader claim and generation. `claim_run` and `release_run` acquire and release leadership, and each claim increases the generation.
 - [ ] Every mutation with a stale generation or wrong Leader identity is refused, with the reason and safe next actions.
-- [ ] Claiming a Run that is already owned is refused unless takeover is explicitly requested. Takeover is recorded and keeps existing operations and Reservations.
-- [ ] A disconnected MCP client does not lose ownership.
+- [ ] Taking over an owned Run requires the approved handoff below. Preserve existing operations and Reservations.
+- [ ] A disconnected MCP client does not lose ownership. After a restart, the recorded owner reclaims with the same `leader_id` and no approval. It gets a new generation, and requests from the earlier process are refused.
+- [ ] A different `leader_id` cannot reclaim an owned Run, even if the owner is disconnected. The response explains the takeover approval.
 
 **Inspection and storage**
 
@@ -35,6 +36,12 @@ This ticket establishes the shared foundations for later mutations: atomic state
 - [ ] A controller lock is reclaimed only when its process has exited or its PID now belongs to a different process. Tests cover both cases and contention.
 - [ ] The controller lock is never held during a Herdr call, Git execution or polling.
 - [ ] Transition events are redacted and are never treated as authority for state.
+
+**Takeover and Run mode**
+
+- [ ] `init_run` persists immutable `mode` (default `change`, optional `read_only`). A read-only Run pins a nonempty list of unique required deliverable IDs and its initial SHA. Reject incompatible write or publication permissions. Show mode and deliverables in status.
+- [ ] Introduce `herdr-conductor approve <run_id>` for pending takeover requests. Require an interactive user outside Run panes, show current and proposed owners, generation and pending work, and record the decision and reason.
+- [ ] An MCP takeover request alone cannot change ownership. Consume a one-use approval bound to Run, current generation and incoming Leader atomically with the claim. Reject stale, wrong-owner and replayed grants. An identical idempotent retry returns the recorded claim without advancing generation again.
 
 ## Blocked by
 
