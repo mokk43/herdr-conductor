@@ -9,5 +9,5 @@ Dispatches use a non-blocking submit (`dispatch_task`) paired with a bounded-wai
 
 ## Consequences
 
-- Every Worker Runtime must receive read/write access to `RUN_DIR` (e.g., `--add-dir`), outside the Git worktree so handoff artifacts never dirty the repository.
+- Provide read access to the task and write access to its attempt output directory outside Git. Keep controller state private under ADR-0007. ADR-0004 distinguishes live intervention from a settled BLOCKED report.
 - Leader Skills must follow a two-step async pattern (batch `dispatch_task` → loop `wait_dispatches` until terminal state) and read full `result_path` files only when needed.

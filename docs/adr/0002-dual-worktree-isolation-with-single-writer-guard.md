@@ -10,4 +10,6 @@ A Run owns one Primary Worktree, and each Worker runs in either `shared` mode (o
 ## Consequences
 
 - Serial handoffs (implement → review/fix → verify) and read-only Dispatches incur zero extra worktree creation cost.
-- Parallel write fan-out requires an explicit integration step to merge or cherry-pick each Worker Worktree branch back into the Primary Worktree before cleanup.
+- Parallel write fan-out requires an explicit integration step to merge each Worker Worktree branch back into the Primary Worktree before cleanup.
+
+ADR-0005 extends the guard to exclusive operations and shared readers. ADR-0006 governs publication after merge-only integration.

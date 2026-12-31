@@ -1,12 +1,22 @@
 # Herdr Conductor — Project Design Specification
 
-> **Status**: Draft v1.0 (Aligned via `/grill-with-docs`)  
+> **Status**: Draft v1.1 · design decisions accepted, implementation pending<br>
 > **Project Root**: `~/workspace/herdr-conductor`  
 > **Companion Docs**: [CONTEXT.md](./CONTEXT.md) · [ADR-0001](./docs/adr/0001-stateless-stdio-mcp-over-herdr.md) · [ADR-0002](./docs/adr/0002-dual-worktree-isolation-with-single-writer-guard.md) · [ADR-0003](./docs/adr/0003-async-bounded-wait-and-file-marker-handoff.md)
 
 ---
 
 ## 1. Overview & Goals
+
+The Leader decides what engineering work to request. Conductor controls admission, observes completion and verifies eligibility for integration and publication. The user controls authority. Herdr owns live execution.
+
+The following decisions refine the original ADRs and govern all entry points.
+
+- [ADR-0004 · Durable Dispatch lifecycle and reconciliation](./docs/adr/0004-durable-dispatch-lifecycle-and-reconciliation.md)
+- [ADR-0005 · Worktree access and Leader ownership](./docs/adr/0005-worktree-access-and-leader-ownership.md)
+- [ADR-0006 · Validation evidence and finalization policy](./docs/adr/0006-validation-evidence-and-finalization-policy.md)
+- [ADR-0007 · Worker trust and artifact isolation](./docs/adr/0007-worker-trust-and-artifact-isolation.md)
+- [ADR-0008 · Runtime capabilities and conformance](./docs/adr/0008-runtime-capabilities-and-conformance.md)
 
 **Herdr Conductor** (`herdr-conductor`) is a multi-model coding agent orchestrator built on top of **Herdr**. It enables a configurable **Leader** (defaulting to **Gemini 4 Neon High**) to dynamically decompose engineering work and coordinate heterogeneous **Workers** (such as **OpenAI Astra**, **DeepSeek**, **Claude Opus via Droid**, or **Codex Luna**) running inside their native CLI **Runtimes** managed by Herdr.
 
@@ -69,9 +79,9 @@ flowchart TD
     Herdr --> WW1
     Herdr --> WW2
 
-    PW -->|"dispatches/*.result.md"| State
-    WW1 -->|"dispatches/*.result.md"| State
-    WW2 -->|"dispatches/*.result.md"| State
+    PW -->|"attempt output/result.md"| State
+    WW1 -->|"attempt output/result.md"| State
+    WW2 -->|"attempt output/result.md"| State
 
     UI["herdr-conductor ui (Gum TUI) / CLI"] --> State
     UI --> HerdrClient
@@ -84,20 +94,20 @@ flowchart TD
 | **Leader Identity** | Current Antigravity App conversation (model chosen in App, e.g. Gemini 4 Neon High) | Interactive CLI running inside a Herdr pane (launched via configured Leader Profile) | Detached supervisor spawns Herdr workspace + Leader pane from Leader Profile |
 | **MCP Connection** | `~/.gemini/config/mcp_config.json` → `herdr-conductor mcp` | CLI's MCP config (`agy mcp`, `codex mcp`, etc.) → `herdr-conductor mcp` | Same as Herdr-Hosted CLI Leader |
 | **Herdr Context (`HERDR_ENV`)** | Absent (`HERDR_ENV` unset); uses `config.herdr.session` (or default session) and explicit `repo_dir` parameter | Present (`HERDR_WORKSPACE_ID`, `HERDR_PANE_ID`); auto-inherits session and protects Leader's own pane from close/kill | Present; supervisor records `leader_pane_id` in `state.json` and monitors Leader completion |
-| **Disconnect Survival** | Closing/restarting App exits `stdio` MCP process, while Workers keep running in Herdr; next session reattaches via `get_run_status` / `wait_dispatches` | Same; Leader pane stays live in Herdr | Supervisor stays detached via `start_new_session=True` |
+| **Disconnect Survival** | Closing/restarting App exits `stdio` MCP process, while Workers keep running in Herdr; next session inspects status, claims ownership and reconciles before resuming | Same; Leader pane stays live in Herdr | Supervisor stays detached via `start_new_session=True` |
 | **Finalization Default** | `merge_back = false`, `merge_push = false` (explicit `finalize_run`) | `merge_back = false`, `merge_push = false` | Configurable (`--merge-back`, `--merge-push`, `--cleanup`) |
 
 ---
 
 ## 3. Configuration Model
 
-Configuration uses layered TOML files (matching Herdr and Codex conventions), merged from lowest to highest priority:
+Within the user-approved limits in ADR-0007, configuration uses layered TOML files (matching Herdr and Codex conventions), merged from lowest to highest priority:
 
 1. Built-in defaults
 2. Global user config: `~/.config/herdr-conductor/config.toml` (overridable via `HERDR_CONDUCTOR_CONFIG`)
 3. Repository override: `<repo_root>/.herdr-conductor.toml`
 4. Environment variables (`HERDR_CONDUCTOR_*`) / CLI flags
-5. Per-call MCP overrides (e.g., overriding `model` or `effort` on a specific `spawn_worker` or `dispatch_task`)
+5. Per-call MCP overrides (e.g., overriding `model` or `effort` on `spawn_worker`)
 
 ### 3.1 Example `~/.config/herdr-conductor/config.toml`
 
@@ -113,7 +123,6 @@ prompt_confirm_timeout_ms = 30000
 
 [defaults]
 leader = "neon-leader"
-max_concurrent_workers = 3
 dispatch_timeout_sec = 7200
 default_wait_sec = 120
 blocked_timeout_sec = 3600
@@ -123,39 +132,53 @@ cleanup = false
 # Optional default validation command; usually overridden in <repo>/.herdr-conductor.toml
 validate_cmd = ""
 
+[limits]
+max_concurrent_workers = 3
+max_total_workers = 12
+max_dispatches = 30
+max_attempts_per_dispatch = 2
+max_review_rounds = 3
+max_run_duration_sec = 14400
+max_consecutive_failures = 3
+
 [profiles.neon-leader]
+model_family = "gemini"
 runtime = "agy"
 model = "gemini-4-neon"
 effort = "high"
-args = ["--dangerously-skip-permissions"]
+args = []
 tags = ["leader", "architecture", "planning", "integration", "review"]
 description = "Flagship 1M-context reasoning model for architecture, planning, and orchestration."
 
 [profiles.astra-heavy]
+model_family = "gpt"
 runtime = "codex"
 model = "gpt-6.3-astra"
 effort = "xhigh"
-args = ["--approve-for-me"]
+args = []
 sandbox = "workspace-write"
 tags = ["heavy-coding", "refactor", "debugging", "cross-review"]
 description = "Heavyweight agentic coder for complex multi-file changes, hard bugs, and adversarial review."
 
 [profiles.deepseek-batch]
+model_family = "deepseek"
 runtime = "codex"
 codex_profile = "deepseek"     # Uses ~/.codex/deepseek.config.toml + [model_providers.deepseek]
 model = "deepseek-v4-pro"
-args = ["--approve-for-me"]
+args = []
 sandbox = "workspace-write"
 tags = ["batch-coding", "tests", "migration", "explore"]
 description = "High-throughput economical Worker via Codex provider profile."
 
 [profiles.deepseek-opencode]
+model_family = "deepseek"
 runtime = "opencode"
 model = "deepseek/deepseek-v4-flash"
 tags = ["batch-coding", "explore", "fast"]
 description = "Alternative DeepSeek Worker hosted on OpenCode runtime."
 
 [profiles.opus-reviewer]
+model_family = "claude"
 runtime = "droid"
 model = "claude-opus-5-5"
 effort = "high"
@@ -164,10 +187,11 @@ tags = ["cross-review", "final-audit"]
 description = "Independent cross-family code reviewer via Droid."
 
 [profiles.luna-merger]
+model_family = "gpt"
 runtime = "codex"
 model = "gpt-6-luna"
 effort = "high"
-args = ["--approve-for-me"]
+args = []
 sandbox = "workspace-write"
 tags = ["merge", "conflict-resolution", "report"]
 description = "Fast merge conflict resolution and summary reporting."
@@ -198,7 +222,7 @@ model_provider = "deepseek"
 model = "deepseek-v4-pro"
 ```
 
-Switching DeepSeek to OpenCode later requires changing only the Profile's `runtime = "opencode"` (or pointing routing at `deepseek-opencode`), with zero changes to Leader skills or MCP calls.
+To switch Runtimes, select a verified compatible Profile. Resolve the model family from trusted configuration after overrides. An unknown family cannot satisfy independent review.
 
 ### 3.3 Repository-Level Override (`<repo>/.herdr-conductor.toml`)
 
@@ -209,11 +233,13 @@ validate_cmd = "python3 -m pytest -q"
 base_ref = "main"
 merge_remote = "origin"
 
-[defaults]
-max_concurrent_workers = 4
+[limits]
+max_concurrent_workers = 2
 ```
 
 ---
+
+Repository settings are proposals subject to the allowlist in ADR-0007. Resolve and persist approved policy before launching a Worker. Only trusted user settings can enable permission bypass. A repository cannot approve its own validation command or publication destination.
 
 ## 4. Runtime Adapter Specification
 
@@ -231,22 +257,22 @@ class RuntimeAdapter(Protocol):
         extra_dirs: list[Path],
         prepared_files: dict[str, Path],
     ) -> list[str]: ...
-    def detect_trust_prompt(self, visible_screen: str) -> bool: ...
-    def is_screen_working(self, visible_screen: str) -> bool: ...
-    def find_session_file(self, session_id: str) -> Path | None: ...
-    def session_fingerprint(self, session_id: str) -> str: ...
-    def extract_final_output(self, session_id: str, start_line: int) -> str | None: ...
+    def capabilities(self, profile: ProfileConfig) -> RuntimeCapabilities: ...
+    def observe(self, worker: Worker, dispatch: Dispatch) -> RuntimeObservation: ...
+    def cancel(self, worker: Worker) -> CancellationObservation: ...
 ```
+
+Use ADR-0008 for the observation contract and conformance checks. The adapter keeps screen and transcript heuristics private. Launch arguments receive only approved paths. The controller uses the Run directory internally for preparation. The matrix below lists proposed mappings pending live verification.
 
 ### 4.1 Built-in Adapter Matrix
 
-| Runtime (`kind`) | Launch Flag Mapping | Writable `RUN_DIR` Grant | Anti-False-Idle Guard | Native Session Transcript |
+| Runtime (`kind`) | Launch Flag Mapping | Attempt Output Grant | Anti-False-Idle Guard | Native Session Transcript |
 | :--- | :--- | :--- | :--- | :--- |
-| **`agy`** | `--model <m> --effort <e> --add-dir <dir>` + `args` | `--add-dir <RUN_DIR>` | Prompt-box anchor (`───`/`>`) + spinner/cancel hints + **background subagent/task tray detector** (ported from `agent-ticket-worktree.sh`) | `~/.gemini/antigravity-cli/brain/<sid>/.system_generated/logs/transcript*.jsonl` |
-| **`codex`** | `[-p <codex_profile>] -m <m> -c model_reasoning_effort="<e>" -c check_for_update_on_startup=false -s <sandbox> --add-dir <dir>` + `args` | `--add-dir <RUN_DIR>` | Prompt-box (`───`) + `enter to steer`/`tab to queue`/`esc to interrupt` + spinner regex | `~/.codex/sessions/*/*/*/rollout-*<sid>.jsonl` |
+| **`agy`** | `--model <m> --effort <e> --add-dir <dir>` + `args` | `--add-dir <output_dir>` | Prompt-box anchor (`───`/`>`) + spinner/cancel hints + **background subagent/task tray detector** (ported from `agent-ticket-worktree.sh`) | `~/.gemini/antigravity-cli/brain/<sid>/.system_generated/logs/transcript*.jsonl` |
+| **`codex`** | `[-p <codex_profile>] -m <m> -c model_reasoning_effort="<e>" -c check_for_update_on_startup=false -s <sandbox> --add-dir <dir>` + `args` | `--add-dir <output_dir>` | Prompt-box (`───`) + `enter to steer`/`tab to queue`/`esc to interrupt` + spinner regex | `~/.codex/sessions/*/*/*/rollout-*<sid>.jsonl` |
 | **`droid`** | `--settings <run_dir>/droid-settings-<worker>.json --auto <autonomy>` + `args` (merges user `~/.factory/settings.json`) | Prompt path + workspace/autonomy | Box (`╭───`/`╰───`) + background sub-droid footer (`N droids working`) | `~/.factory/sessions/**/<sid>.jsonl` + child `callingSessionId` files |
 | **`opencode`** | Model/provider flags or per-run env/config pointing to `profile.model` | CWD / allowed path | OpenCode TUI spinner/working indicator + Herdr `opencode` integration plugin | OpenCode session storage lookup (fallback: `herdr agent read --source recent-unwrapped`) |
-| **`generic`** | Declarative `herdr_kind` + `argv_template` + `env` | Template placeholder `{run_dir}` | Relies on Herdr status + result-file fingerprint quiet window | Fallback to `herdr agent read --source recent-unwrapped` |
+| **`generic`** | Declarative `herdr_kind` + `argv_template` + `env` | Template placeholder `{output_dir}` | Relies on Herdr status + result-file fingerprint quiet window | Fallback to `herdr agent read --source recent-unwrapped` |
 
 > **Herdr Integration Check**: `herdr-conductor doctor` runs `herdr integration status` and warns if any configured Profile's Runtime is missing its Herdr hook (for example, prompting `herdr integration install antigravity-cli` or `herdr integration install opencode`).
 
@@ -258,36 +284,50 @@ All tools return structured JSON. Output payloads are intentionally compact so t
 
 ### 5.1 Tool Catalog
 
+Common inputs are omitted from individual rows. All mutations take a stable `idempotency_key`. Run mutations require `leader_id` and current `generation`, except initial creation and authorized claim. Read-only observers can inspect status and results. A wait may observe without ownership, but only an authorized controller may persist transitions. Use ADR-0004 for retries and ADR-0005 for takeover. Every refusal returns a reason, blocking resource IDs where applicable and safe next actions.
+
 | Tool | Purpose | Key Inputs | Key Outputs |
 | :--- | :--- | :--- | :--- |
 | `list_profiles` | Discover configured Leader & Worker Profiles and routing tags | `tag?` | `default_leader`, `profiles[]` (`name`, `runtime`, `model`, `effort`, `tags`, `description`) |
-| `doctor_status` | Verify Herdr server reachability, integrations, and CLI availability | `profiles?[]` | `ok`, `herdr_status`, `integrations`, `warnings[]`, `errors[]` |
-| `init_run` | Create or attach to a Run: creates `RUN_DIR`, `Primary Worktree`, branch, and Herdr workspace | `repo_dir`, `goal_slug`, `goal_summary`, `base_ref?`, `branch?`, `project_dir?`, `validate_cmd?`, `herdr_session?` | `run_id`, `run_dir`, `branch`, `base_sha`, `primary_worktree`, `workspace_id` |
-| `get_run_status` | Inspect full Run topology (ideal for reattaching after App restart) | `run_id` | `status`, `branch`, `head_sha`, `workers[]`, `dispatches[]`, `active_shared_writer`, `validated_sha` |
-| `spawn_worker` | Split a Herdr pane (or create a `Worker Worktree` if `isolated`), launch a Profile's Runtime, clear folder-trust dialog, and wait until ready | `run_id`, `worker_name`, `profile`, `isolation` (`"shared"` \| `"isolated"`), `access` (`"read-only"` \| `"write"`), `model_override?`, `effort_override?` | `worker_id`, `herdr_agent_name`, `pane_id`, `worktree_path`, `branch`, `profile`, `status` |
+| `doctor_status` | Verify Herdr server reachability, integrations, and CLI availability | `profiles?[]` | `ok`, `herdr_status`, `capabilities`, `integrations`, `warnings[]`, `errors[]` |
+| `init_run` | Create a Run with approved policy and initial Leader claim: creates `RUN_DIR`, `Primary Worktree`, branch, and Herdr workspace | `leader_id`, `repo_dir`, `goal_slug`, `goal_summary`, `base_ref?`, `branch?`, `project_dir?`, `validate_cmd?`, `herdr_session?` | `run_id`, `run_dir`, `branch`, `base_sha`, `primary_worktree`, `workspace_id`, `generation`, `policy_id` |
+| `claim_run` / `release_run` | Acquire, explicitly take over or release leadership | `run_id`, `leader_id`, `takeover?` or current generation | `owner`, `generation` |
+| `reconcile_run` | Compare persisted intent with live Herdr, Git and artifact evidence | `run_id` | `recovered[]`, `uncertain[]`, `reservations[]` |
+| `reserve_primary` / `release_primary` | Coordinate direct Leader edits and inspect resulting changes | `run_id`, `reason` or `reservation_id` | `reservation_id`, `checkout_state` |
+| `cancel_dispatch` | Request stop and reconcile termination | `run_id`, `dispatch_id` | `state`, `reservation_held` |
+| `get_run_status` | Inspect full Run topology (ideal for reattaching after App restart) | `run_id` | `status`, `branch`, `head_sha`, `workers[]`, `dispatches[]`, `reservations[]`, `owner`, `budgets`, `evidence[]` |
+| `spawn_worker` | Split a Herdr pane (or create a `Worker Worktree` if `isolated`), launch a Profile's Runtime, apply approved trust policy, and wait until ready | `run_id`, `worker_name`, `profile`, `isolation` (`"shared"` \| `"isolated"`), `access` (`"read-only"` \| `"write"`), `model_override?`, `effort_override?` | `worker_id`, `herdr_agent_name`, `pane_id`, `worktree_path`, `branch`, `profile`, `status` |
 | `list_workers` | List live and historical Workers in a Run with live Herdr statuses | `run_id` | `workers[]` (`worker_id`, `profile`, `isolation`, `access`, `live_status`, `pane_id`, `branch`) |
 | `close_worker` | Gracefully close a Worker pane (refuses to close caller's own `HERDR_PANE_ID`) | `run_id`, `worker_id`, `remove_worker_worktree?` | `closed`, `worktree_removed` |
-| `dispatch_task` | Non-blocking submit of a self-contained Task Packet to a Worker; enforces Single-Writer Guard on `shared` writes and concurrency cap | `run_id`, `worker_id`, `title`, `instructions_md`, `expected_markers?` (default `["DISPATCH: READY", "DISPATCH: BLOCKED"]`), `allow_commit?` (default `false` for `shared`, `true` for `isolated`), `timeout_sec?` | `dispatch_id`, `task_path`, `result_path`, `status: "dispatched"` |
-| `wait_dispatches` | Bounded-wait collector across 1..N Dispatches; runs anti-false-idle settlement + marker checks + Git `HEAD` guard; returns early on `blocked` or `wait_sec` expiry | `run_id`, `dispatch_ids[]`, `wait_sec?` (default `120`), `return_on?` (`"all"` \| `"any"`) | `dispatches[]`: `{dispatch_id, state: "completed"|"blocked"|"running"|"failed", marker?, elapsed_sec, summary_excerpt?, changed_files?, diff_stat?, head_moved?, result_path, attach_cmd?, visible_tail?}` |
+| `dispatch_task` | Generate a Task Packet and submit asynchronously | `run_id`, `worker_id`, `objective`, `scope[]`, `non_goals[]`, `acceptance_criteria[]`, `verification[]`, `instructions_md?`, `allow_commit?`, `timeout_sec?`, `retry_of?` | `dispatch_id`, `attempt`, `task_path`, `result_path`, `state` |
+| `wait_dispatches` | Bounded observation, early return on intervention or uncertainty | `run_id`, `dispatch_ids[]`, `wait_sec?`, `return_on?` (all or any) | `dispatches[]` with ADR-0004 state, attempt, elapsed time, marker, summary, Git evidence, result path and optional attach hint |
+
 | `read_dispatch_result` | Read full Markdown result file or bounded diff of a Dispatch on demand | `run_id`, `dispatch_id`, `include_diff?`, `max_chars?` | `result_md`, `diff?`, `transcript_tail?` |
-| `run_validation` | Execute deterministic `validate_cmd` in the Primary Worktree (or a Worker Worktree) and record `validated_sha` | `run_id`, `cmd?`, `worker_id?` | `passed`, `exit_code`, `validated_sha`, `output_tail`, `log_path` |
-| `integrate_worker` | Merge or cherry-pick an `isolated` Worker Worktree branch back into the Primary Worktree | `run_id`, `worker_id`, `strategy` (`"merge"` \| `"cherry-pick"` \| `"squash"`), `cleanup_worker_worktree?` | `status` (`"integrated"` \| `"conflict"`), `new_head_sha`, `conflict_files[]`, `diff_stat` |
-| `finalize_run` | Verified merge-back into target branch (with optional catch-up merge + re-validation), optional non-force push, and optional cleanup | `run_id`, `target_branch?`, `merge_back`, `merge_push`, `cleanup`, `require_validation?` (default `true`) | `merged`, `target_old`, `target_new`, `pushed`, `cleaned`, `summary` |
+| `run_validation` | Run approved checks or exploratory command | `run_id`, `cmd?`, `worker_id?` | `validation_id`, `scope`, `category`, `passed`, `head_sha`, `exit_code`, `output_tail`, `log_path` |
+| `record_review` | Link a completed independent review to the reviewed revision | `run_id`, `dispatch_id`, `head_sha`, `verdict`, `findings[]` | `review_id`, `eligible`, `reasons[]` |
+| `integrate_worker` | Merge a pinned Worker commit or conclude a recorded conflict | `run_id`, `worker_id`, `expected_head_sha`, `resolution?` (continue or abort) | `integration_id`, `status`, `new_head_sha`, `conflict_files[]`, `diff_stat` |
+| `finalize_run` | Verify evidence and execute approved actions | `run_id`, `expected_head_sha`, `target_branch?`, `merge_back`, `merge_push`, `cleanup` | `merged`, `target_old`, `target_new`, `pushed`, `cleaned`, `summary` |
+
 | `cleanup_run` | Safe cleanup of Worker Worktrees, Primary Worktree, Herdr workspaces, and merged local branches | `run_id`, `remove_worktrees`, `close_workspaces`, `delete_branches` | `removed[]`, `kept[]`, `warnings[]` |
 
 ### 5.2 Dispatch Settlement & Guard Loop (Inside `wait_dispatches`)
 
-Inherited directly from `agent-ticket-worktree.sh` and generalized across runtimes:
+1. Before sending, persist the ADR-0004 intent, Worker and Runtime session IDs, transcript baseline, attempt, reservations, before-HEAD, checkout fingerprint, submission time and absolute deadline. The controller generates the task, Git rules, exact output path and allowed markers. Shared commits default off. Isolated commits default on.
+2. `dispatch_task` sends a short pointer through `herdr agent prompt`. On `agent_prompt_stalled`, inspect correlated evidence within the confirmation budget. Return `uncertain` if admission cannot be proved. Waiting never resends a prompt.
+3. Combine Herdr status with adapter observations. Debounce live intervention for three seconds and return a redacted visible tail and attach hint. Bound polling by the smaller of requested wait and client time budget with response margin. Return current state and activity on expiry. Persist deadlines independently of each wait.
+4. After idle or done, require a quiet grace interval with no background activity and a stable result. Resume observation on renewed activity. Require a fenced JSON object followed by a matching final non-empty marker. A settled invalid result fails. A live prompt remains `blocked`, a verified BLOCKED report ends as `reported_blocked`.
+5. Verify expected branch and checkout identity. Check HEAD for no-commit assignments and dirty fingerprint for readers. Record actual changed files, commits ahead and dirtiness for isolated Workers. Unexpected changes fail the attempt and quarantine the checkout. Store the observed outcome before releasing reservations.
 
-1. **Prompt Admission Confirmation**: `herdr agent prompt <name> <short-pointer-prompt>` sends a concise pointer instructing the Worker to read `dispatches/<id>.task.md` and write `dispatches/<id>.result.md` ending with the required marker. If Herdr returns `agent_prompt_stalled`, the controller checks `effective_status`, `session_fingerprint`, `session_mark`, and `result_file` mtime/size up to `prompt_confirm_timeout_ms` before declaring a stall.
-2. **Effective Status (`effective_status`)**: Combines `herdr agent get` (`working` / `idle` / `done` / `blocked` / `unknown`) with `adapter.is_screen_working(visible_screen)` so narrow panes or background subagent trays (`agy` / `droid`) never trigger premature completion.
-3. **Bounded Wait & Heartbeat**: Polls until `wait_sec` expires, all/any requested dispatches reach terminal state, or any dispatch enters `blocked`.
-   - On `blocked` (after a short 3s debounce to avoid transient UI redraws): immediately returns `state="blocked"`, last 15 visible lines, and `attach_cmd: "herdr agent attach <agent_name>"`.
-   - On `wait_sec` expiry while still active: returns `state="running"` with `elapsed_sec` and `session_active: true/false` (from `session_fingerprint` delta) so MCP clients never time out.
-4. **Result Verification & Quiet Grace**: Once settled at `idle`/`done`, checks the last non-empty line of `dispatches/<id>.result.md` (stripping Markdown emphasis) for an expected marker. If not yet written while `session_fingerprint` is still changing, waits up to the quiet grace window before failing.
-5. **Post-Dispatch Git Guard**:
-   - For `shared` dispatches with `allow_commit=false`: asserts `git rev-parse HEAD == before_head_sha`; marks dispatch `failed` if `HEAD` moved unexpectedly.
-   - For `isolated` dispatches: records `worker_head_sha`, `commits_ahead`, and `is_dirty`.
+Example result suffix after the Markdown summary
+
+````markdown
+```json
+{"dispatch_id":"d-002","attempt":1,"outcome":"ready","verification":[{"command":"pytest tests/test_retry.py","exit_code":0}],"unresolved_issues":[]}
+```
+DISPATCH: READY
+````
+
+Use `outcome="blocked"` with `DISPATCH: BLOCKED` for an incomplete assignment. Worker verification is informational. Conductor checks identity, schema and Git evidence independently.
 
 ---
 
@@ -299,28 +339,28 @@ Per [ADR-0002](./docs/adr/0002-dual-worktree-isolation-with-single-writer-guard.
 
 | Mode | Worktree & Branch | Concurrency Rule | Commit Rule | Integration |
 | :--- | :--- | :--- | :--- | :--- |
-| **`shared` (read-only)** | `Primary Worktree` (`conductor/<slug>`) | Unlimited parallel readers (up to `max_concurrent_workers`) | Forbidden (`HEAD` and dirty fingerprint checked) | None |
+| **`shared` (read-only)** | `Primary Worktree` (`conductor/<slug>`) | Parallel readers only while no exclusive reservation exists, subject to cap | Forbidden (`HEAD` and dirty fingerprint checked) | None |
 | **`shared` (write)** | `Primary Worktree` (`conductor/<slug>`) | **Single-Writer Guard**: max 1 active `shared` write Dispatch per Run; a 2nd concurrent call is rejected with an actionable error suggesting `isolated` | Forbidden by default (`allow_commit=false`); explicit `allow_commit=true` allowed for designated commit step | Already in Primary Worktree |
 | **`isolated` (write)** | `Worker Worktree` (`conductor/<slug>--w-<worker>`) created via `herdr worktree create --base <primary_head>` | Parallel up to `max_concurrent_workers` | Allowed on the temporary sub-branch; **push and touching target branches forbidden** | Explicit `integrate_worker` into Primary Worktree |
 
+ADR-0005 governs every operation, including validation, Leader edits, integration and cleanup. Capture a clean committed primary base under reservation before isolated launch. Reject stale bases unless the Leader explicitly selects an earlier committed revision. A surviving Worker retains its reservation across disconnects.
+
 ### 6.2 `integrate_worker` & Conflict Handling
 
-1. Verifies the Worker Worktree belongs to the same Git common dir and is on its expected sub-branch.
-2. If the Worker left uncommitted changes in its `Worker Worktree`, rejects integration (or requires a commit first) so no untracked work is silently dropped.
-3. Acquires the Run's Single-Writer lock on `Primary Worktree` and ensures `Primary Worktree` has no conflicting active `shared` write Dispatch.
-4. Executes `git merge --no-ff` (or `cherry-pick` / `squash`) into `Primary Worktree`.
-5. **If conflicts occur**: leaves the merge state inspectable or records conflicted file paths and returns `status="conflict"` + `conflict_files[]` to the Leader (never silently runs `git reset --hard`). The Leader can resolve conflicts directly or dispatch a `luna-merger` / `astra-heavy` Worker to resolve and conclude the merge.
-6. Upon clean integration, optionally removes the `Worker Worktree`, closes its Herdr workspace, and deletes the temporary sub-branch.
+1. Reserve source and primary together. Require quiescence, clean checkouts, expected branches, common Git directory, completed assignment and exact source tip.
+2. Persist integration ID, Worker ID, source base and tip, primary before SHA, strategy and intent. Merge the pinned commit with `git merge --no-ff`. Defer squash and cherry-pick until strategy-specific provenance and cleanup checks exist.
+3. On conflict, persist `integration_conflict`, paths and reservations. Permit inspection and a designated resolver only. Verify original parents and resulting ancestry on continue, or restoration of the recorded baseline on explicit abort. Never silently reset. Reconcile ambiguous outcomes before retry.
+4. Record the resulting primary SHA, status and diff. Invalidate stale evidence. Remove resources only through ownership-checked cleanup.
 
 ### 6.3 `finalize_run` Safety Gate
 
-1. Checks `Primary Worktree` is clean and all integrated commits are ancestors of `HEAD`.
-2. If `require_validation=true` and `validated_sha != primary_head_sha`, automatically runs `validate_cmd` first; aborts on failure.
-3. Checks if `target_branch` (or `<merge_remote>/<target_branch>` when `merge_push=true`) moved ahead since `base_sha`:
-   - If diverged: reports `catch_up_required` so Leader (or a merge Worker) merges target into the Run branch inside `Primary Worktree` and re-runs `validate_cmd`.
-4. Performs fast-forward only (`git merge --ff-only` if target is checked out in a worktree, else `git update-ref` with old-SHA CAS).
-5. If `merge_push=true`: pushes without `--force` and verifies remote ref matches tip SHA.
-6. If `cleanup=true`: removes remaining Worker Worktrees, Primary Worktree, Herdr workspaces, and local Run branch only after verifying ancestry in `target_branch`.
+Apply [ADR-0006](./docs/adr/0006-validation-evidence-and-finalization-policy.md) under exclusive lifecycle and target reservations.
+
+1. Require clean primary, pinned HEAD, integrated source ancestry, no unresolved operations and independent review of the exact revision. Verify author and reviewer families from recorded Profiles.
+2. Check the complete required validation record. Run missing required checks if authorized. Worker checks and custom commands never qualify. No ordinary MCP argument can waive policy.
+3. Recheck local and applicable remote refs. Return `catch_up_required` for divergence. Integrate target changes on the Run branch, then repeat review and validation.
+4. Verify each requested action against user authorization. Fast-forward the clean target checkout with `git merge --ff-only` or use old-SHA compare-and-swap via `git update-ref` for an unchecked-out ref. Pin the approved commit. Push only after local update or verified equality, without force, and verify the remote tip.
+5. Persist each step separately. Preserve work on partial failure. All cleanup paths, including Worker close, check identity, quiescence, cleanliness and ancestry in a retained branch before removal.
 
 ---
 
@@ -338,32 +378,44 @@ Per [ADR-0002](./docs/adr/0002-dual-worktree-isolation-with-single-writer-guard.
 └── runs/
     └── <repo-name>/
         └── <slug>-<YYYYMMDDTHHMMSSZ>-<tag>/
-            ├── state.json                 # Atomic canonical Run state
-            ├── controller.json            # Active lock owner {PID, STARTED}
-            ├── controller.lock/           # Atomic mkdir lock (shared by MCP & CLI)
-            ├── stop.lock/                 # Exclusive --kill lock
-            ├── controller.log             # Structured UTC event log
-            ├── goal.md                    # Initial goal or ticket snapshot
-            ├── settings/                  # Generated per-worker configs (e.g. droid-settings-*.json)
+            ├── control/
+            │   ├── state.json             # Canonical Run and operation records
+            │   ├── policy.json            # Approved policy snapshot
+            │   ├── events.jsonl           # Redacted transition history
+            │   ├── controller.json        # PID and process start identity
+            │   ├── controller.lock/
+            │   └── stop.lock/
+            ├── controller.log
+            ├── goal.md
+            ├── settings/
+            ├── validations/
             ├── dispatches/
-            │   ├── 001-astra-auth.task.md
-            │   ├── 001-astra-auth.result.md
-            │   └── 002-deepseek-tests.task.md
+            │   └── d-002/
+            │       └── attempt-1/
+            │           ├── task.md
+            │           └── output/
+            │               └── result.md
             └── transcripts/
-                ├── 001-astra-auth.txt
-                └── 001-astra-auth.final.md
 ```
+
+Maintain a separate repository creation index and target-ref locks under the state root keyed by canonical Git common directory. Apply ADR-0007 to every path grant.
 
 ### 7.2 Locking & Crash-Recovery Guarantees
 
 - **Atomic Writes**: All `state.json` and `job.json` updates write to a PID-suffixed temp file and `os.replace()` atomically.
 - **Stale-Lock Reclaim with PID-Reuse Protection**: Reuses the proven `mkdir` + `ps -o lstart=,stat=` identity verification from `agent-ticket-worktree.sh`. A lock whose PID exited or was reused by another process is safely reclaimed via a `.reclaim` mutex.
 - **Safe Kill (`herdr-conductor kill <run_id>`)**:
-  - Acquires `stop.lock`; verifies caller is not inside any of the Run's panes (`HERDR_PANE_ID` check).
+  - Acquires `stop.lock`, checks caller identity before persisting a stopping state under the controller lock, and verifies caller is not inside any of the Run's panes (`HERDR_PANE_ID` check).
   - If an unattended supervisor is active, freezes the process tree (`SIGSTOP` → `SIGTERM` → `SIGCONT` → `SIGKILL` fallback) so shell traps cannot defer exit.
   - Verifies every target pane's workspace checkout path matches the Run's Primary or Worker Worktree before calling `herdr pane close`.
   - Preserves all Worktrees, branches, and `RUN_DIR` artifacts for inspection or resume.
-- **Leader Reconnect**: Because `state.json` persists `workspace_id`, `workers[]` (`pane_id`, `herdr_agent_name`, `worktree_path`, `branch`), and `dispatches[]` (`status`, `result_path`, `session_id`, `session_mark`), restarting Antigravity App or switching from App to CLI requires only passing `run_id` to `get_run_status` / `wait_dispatches`.
+- **Leader reconnect** · Inspect status, claim ownership and reconcile before scheduling. Reclaiming a dead PID lock never clears operation reservations. See ADRs 0004 and 0005.
+
+### 7.3 Execution limits and provenance
+
+Check limits under lock before admission and on reconciliation. Count unique Workers and Dispatches, attempts per assignment, review rounds per change and consecutive failed attempts since last success. Replays do not consume budget. Persist absolute Run, Dispatch and blocked deadlines. On exhaustion enter `needs_attention`, stop new assignments, preserve work and allow observation, reconciliation and safe stop. Apply ADR-0004 to expired active work. Only user direction can raise limits and resume scheduling.
+
+Record operation and transition IDs, timestamps, task type, resolved Profile, model family, Runtime version, effort, duration, attempts, verification category and outcome, finding counts by severity and integration conflicts. Link later review and validation events by revision. Collect usage and cost only where reliably reported. Defer automatic routing.
 
 ---
 
@@ -398,12 +450,10 @@ The repository ships a dedicated Skill loaded by the Leader (in Antigravity App 
    - **Complex multi-file implementation, subtle concurrency/state bugs, adversarial review** → `astra-heavy` (or tag `heavy-coding`).
    - **Parallel boilerplate, batch migrations, unit test suites, repo exploration** → `deepseek-batch` / `deepseek-opencode` (tag `batch-coding` / `tests`).
    - **Independent Cross-Model Audit** → Always review code with a *different* model family than the author (e.g., Neon High or Astra reviews DeepSeek; Neon High or Opus reviews Astra).
-3. **Self-Contained Task Packet Contract**:
-   - Every `dispatch_task` prompt must specify: (a) Objective & Non-Goals, (b) Exact File Scope & Interface Contract, (c) Verification Command, (d) Git Rules (`shared` no-commit vs `isolated` commit-on-subbranch), (e) Exact Result File path and required final marker (`DISPATCH: READY` / `DISPATCH: BLOCKED`).
-4. **Async Fan-out Discipline**:
-   - Spawn parallel `isolated` Workers (≤ `max_concurrent_workers`), batch-submit all `dispatch_task` calls, then loop `wait_dispatches` (passing `wait_sec=120`) until all finish or surface a `blocked` pane to the user.
-5. **Verification Before Integration**:
-   - Never call `finalize_run` before `run_validation` passes on the integrated `Primary Worktree` `HEAD` and a cross-model review finds zero unresolved non-trivial issues.
+3. **Assignment** · Supply structured objectives, scope, exclusions, acceptance criteria and checks. Conductor generates the Markdown packet and marker instructions. Reserve the primary before direct edits.
+4. **Worker reuse** · Prefer the same Worker for fixes to its assignment when grants permit. Use fresh context for independent review, unrelated tasks, new branches or context exhaustion. Reconcile failed or uncertain execution first.
+5. **Fan-out** · Dispatch isolated assignments within limits. Wait within the client budget and surface blocked or uncertain states promptly. Never retry an ambiguous prompt blindly.
+6. **Publication** · Integrate, validate and obtain fresh independent review on the integrated revision. Record the review and resolve findings before requesting authorized finalization.
 
 ---
 
@@ -419,7 +469,8 @@ herdr-conductor/
 │   └── adr/
 │       ├── 0001-stateless-stdio-mcp-over-herdr.md
 │       ├── 0002-dual-worktree-isolation-with-single-writer-guard.md
-│       └── 0003-async-bounded-wait-and-file-marker-handoff.md
+│       ├── 0003-async-bounded-wait-and-file-marker-handoff.md
+│       └── …                         # ADRs 0004–0008
 ├── pyproject.toml                    # Python 3.12+, uv, mcp, pytest
 ├── skills/
 │   └── herdr-conductor-leader/
@@ -464,21 +515,18 @@ herdr-conductor/
 - **Fake Herdr Contract Tests**:
   - Mock `herdr` CLI JSON responses to verify `wait_dispatches` bounded-wait heartbeats, `blocked` immediate surfacing, `agent_prompt_stalled` recovery, and post-disconnect reattach.
 - **Live Smoke Test (Local Machine)**:
-  - Run `herdr-conductor doctor`, connect `herdr-conductor mcp` to Antigravity App (Gemini 4 Neon High) and Herdr `agy` CLI, spawn 1 Astra (`codex`) + 1 DeepSeek (`codex --profile deepseek`) Worker in parallel `isolated` mode on a scratch repo, integrate both, validate, and clean up.
+  - Run `herdr-conductor doctor`, connect `herdr-conductor mcp` to Antigravity App (Gemini 4 Neon High) and Herdr `agy` CLI, spawn 1 Astra (`codex`) + 1 DeepSeek (`codex --profile deepseek`) Worker in parallel `isolated` mode on a scratch repo, integrate both, validate, independently review, finalize locally and clean up.
+
+- **Failure injection** · Interrupt before and after prompt delivery, merge, local ref update and push. Retry identical requests from a new controller. Require no duplicate effect, no premature release and correct partial success reporting.
+- **Concurrency and policy** · Race readers, writers, validation, takeover, stop and cleanup. Reject stale generations, budget overruns, unsafe repository overrides, sibling artifacts, stale reviews and exploratory validation substituted for required checks. Test attempts to clean dirty or unmerged branches.
+- **Runtime conformance** · Run the ADR-0008 suite for each supported version and record unverified capabilities explicitly.
 
 ### 10.3 Phased Implementation Roadmap
 
-1. **Phase 1 — Core Foundation & MCP Control Plane (MVP)**
-   - `pyproject.toml`, `config.py`, `models.py`, `store.py`, `herdr.py`, `git_ops.py`
-   - Built-in Runtime adapters (`agy`, `codex`, `droid`, `opencode`, `generic`)
-   - `engine.py` (`init_run`, `spawn_worker`, `dispatch_task`, `wait_dispatches`, `run_validation`, `integrate_worker`, `finalize_run`, `cleanup_run`)
-   - `mcp_server.py` + `doctor` + `setup` + bundled `skills/herdr-conductor-leader/SKILL.md`
-   - Full offline unit & Git integration test suite
-2. **Phase 2 — Dual Leader Verification & Real Multi-Model Dogfooding**
-   - Verify Leader in **Antigravity App** (Gemini 4 Neon High) commanding Astra + DeepSeek Workers in Herdr
-   - Verify Leader in **Herdr CLI (`agy`)** commanding the same Workers via the same MCP server
-   - Tune `opencode` adapter screen/session heuristics and Leader Skill routing prompts based on live runs
-3. **Phase 3 — Unattended Mode & Gum TUI Dashboard**
-   - `runner.py` (`herdr-conductor run <ticket.md>` detached supervisor with resume & `--kill`)
-   - `ui.py` (`herdr-conductor ui` Gum dashboard for dynamic Runs, live Worker attach/close, log follow, cleanup, and purge)
-   - End-to-end tests for unattended crash recovery and multi-worktree cleanup
+| Phase | Deliverable | Exit criteria |
+| --- | --- | --- |
+| 0 · Feasibility | Minimal stdio MCP, Herdr and one Codex Worker in a scratch repository | Both Leader surfaces dispatch and collect. Verify client wait limits, scoped output, actual provider selection including DeepSeek, session identity after reconnect and consecutive assignments. Record unsupported combinations. |
+| 1 · Reliable serial execution | Durable state, policy, ownership, budgets, shared checkout, validation and basic diagnostics | Inject disconnects during submission and resume without duplicate execution or lost reservations. |
+| 2 · Parallel MVP | Two isolated Workers, merge-only integration, independent review, gated finalization and cleanup | Resolve conflicts, revalidate after catch-up and recover partial publication against a local bare remote. |
+| 3 · Runtime expansion | AGY, Droid, OpenCode and generic Worker adapters, setup and Profile diagnostics | Each passes conformance for advertised capabilities. |
+| 4 · Unattended operation | Detached supervisor, Gum dashboard, human takeover and resume | Verify deadlines, safe interruption, recovery and multi-worktree cleanup end to end. |

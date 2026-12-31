@@ -1,6 +1,6 @@
 # Stateless stdio MCP server over Herdr instead of a separate daemon
 
-We will implement `herdr-conductor` as a stateless `stdio` MCP server backed by file-based run state (`RUN_DIR`, `state.json`, per-run locks) and the existing Herdr server, rather than running a second persistent HTTP/socket daemon. Herdr already owns long-lived terminal PTYs, process survival, and live state snapshots, so an extra daemon would add lifecycle, port, and upgrade overhead without protecting worker execution; if a Leader client disconnects mid-dispatch, Workers continue running inside Herdr and any reconnecting MCP server can reattach from `RUN_DIR` and `herdr api snapshot`.
+We will implement `herdr-conductor` as a stateless `stdio` MCP server backed by file-based run state (`RUN_DIR`, `state.json`, per-run locks) and the existing Herdr server, rather than running a second persistent HTTP/socket daemon. Herdr already owns long-lived terminal PTYs, process survival, and live state snapshots, so an extra daemon would add lifecycle, port, and upgrade overhead without protecting worker execution; if a Leader client disconnects mid-dispatch, Workers continue running inside Herdr and any reconnecting MCP server can reattach for observation from `RUN_DIR` and `herdr api snapshot`. Mutations require an ownership claim and reconciliation under ADRs 0004 and 0005.
 
 ## Considered Options
 

@@ -35,3 +35,12 @@ _Avoid_: Main repo, root worktree
 **Worker Worktree**:
 A temporary Git worktree and sub-branch derived from the Primary Worktree for a single isolated parallel write Worker.
 _Avoid_: Child worktree, scratch branch, fork
+
+**Attempt**:
+One execution of a Dispatch with its own admission record and result directory. Replaying a request with the same key returns the existing Attempt.
+
+**Reservation**:
+A durable claim on a checkout or lifecycle operation that survives controller disconnects until the operation is reconciled.
+
+**Run policy**:
+User-approved permissions, execution limits, validation requirements and review rules for a Run.
